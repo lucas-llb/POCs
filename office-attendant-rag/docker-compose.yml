@@ -1,0 +1,119 @@
+name: office-attendant-rag
+
+services:
+  qdrant:
+    image: qdrant/qdrant:v1.20.1
+    ports:
+      - "127.0.0.1:6333:6333"
+      # gRPC port, which the app uses; published on loopback for host-side integration runs.
+      - "127.0.0.1:6334:6334"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    healthcheck:
+      # The qdrant image has no curl; probe the TCP port with bash instead.
+      test: ["CMD", "bash", "-c", ":> /dev/tcp/127.0.0.1/6333"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
+  # bge-m3 embeddings, CPU only (no GPU reservation). No host port: only reachable from the compose network.
+  embeddings:
+    image: ghcr.io/ggml-org/llama.cpp:server-v1.0.0-b12359-b1b770d
+    command:
+      - "-m"
+      - "/models/${EMBED_MODEL_FILE:-bge-m3-FP16.gguf}"
+      - "--alias"
+      - "bge-m3"
+      - "--embeddings"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-c"
+      - "4096"
+      - "-b"
+      - "4096"
+      - "-ub"
+      - "4096"
+    volumes:
+      - ${MODELS_DIR:-C:/Github/llamacpp}:/models:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 120s
+
+  # Gemma on the GPU. No host port, so it never clashes with the native servers on 8080/8081.
+  llm:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-v1.0.0-b12359-b1b770d
+    command:
+      - "-m"
+      - "/models/${GEMMA_MODEL_FILE:-gemma-4-12b-it-qat-q4_0.gguf}"
+      - "--alias"
+      - "gemma"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "-ngl"
+      - "999"
+      - "-c"
+      - "8192"
+      - "--jinja"
+      - "--reasoning-budget"
+      - "0"
+      - "--parallel"
+      - "1"
+    volumes:
+      - ${MODELS_DIR:-C:/Github/llamacpp}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Loading the 7 GB GGUF through the Windows bind mount is slow on first start.
+      start_period: 300s
+
+  app:
+    build:
+      context: .
+      target: runtime
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      LLM_BACKEND: ${LLM_BACKEND:-llamacpp}
+      EMBEDDINGS_BACKEND: ${EMBEDDINGS_BACKEND:-llamacpp}
+      LLM_BASE_URL: http://llm:8080/v1
+      EMBEDDINGS_BASE_URL: http://embeddings:8080/v1
+      QDRANT_URL: http://qdrant:6334
+    depends_on:
+      qdrant:
+        condition: service_healthy
+      embeddings:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+
+  # Offline test suite. Depends only on qdrant (for the real-Qdrant tests); never on llm/embeddings.
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+    environment:
+      QDRANT_TEST_URL: http://qdrant:6334
+    depends_on:
+      qdrant:
+        condition: service_healthy
+
+volumes:
+  qdrant_data:

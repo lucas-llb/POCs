@@ -1,0 +1,14 @@
+# Demo / smoke run without models or GPU:
+#   docker compose -f docker-compose.yml -f docker-compose.fake.yml up -d --build --no-deps qdrant app
+#
+# The depends_on override below also drops llm/embeddings from the app's dependencies, so even
+# without --no-deps this file never starts a llama.cpp container.
+services:
+  app:
+    environment:
+      LLM_BACKEND: fake
+      EMBEDDINGS_BACKEND: fake
+      RAG_MIN_SCORE: "0.1"
+    depends_on: !override
+      qdrant:
+        condition: service_healthy

@@ -46,6 +46,7 @@ Each row in this table maps to one top-level folder:
 | Folder | Topic | Stack | Status |
 | --- | --- | --- | --- |
 | [modularity-validator](modularity-validator/) | Executable module boundaries (intentionally failing proof) | .NET 10, C#, ArchUnitNET, xUnit | done |
+| [office-attendant-rag](office-attendant-rag/) | RAG office receptionist chatbot (Gemma via llama.cpp + Qdrant) | .NET 10, ASP.NET Core, Qdrant, llama.cpp, Docker | in progress |
 
 Status values: `planned` · `in progress` · `done` · `archived`
 
