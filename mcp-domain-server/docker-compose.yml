@@ -1,0 +1,100 @@
+name: mcp-domain-server
+
+services:
+  # Default service: starts with no profile and needs no GPU or model file.
+  server:
+    build:
+      context: .
+      target: runtime
+    ports:
+      # Loopback only: the demo credentials and HTTP transport must not leave the host.
+      - "127.0.0.1:8080:8080"
+    environment:
+      ASPNETCORE_HTTP_PORTS: "8080"
+      # Allow the Compose service hostname used by the agent; public issuer/resource stay localhost.
+      AllowedHosts: "localhost;127.0.0.1;[::1];server"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # Same functional suite as `dotnet test`, compiled and run in Linux. Self-contained: no server container needed.
+  tests:
+    profiles: ["test"]
+    build:
+      context: .
+      target: test
+
+  # Gemma through llama.cpp on the GPU. Internal only: no published host port.
+  llm:
+    profiles: ["ai"]
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda13-v1.0.0-b12359-b1b770d
+    command:
+      - "-m"
+      - "/models/${GEMMA_MODEL_FILE:-gemma-4-12b-it-qat-q4_0.gguf}"
+      - "--alias"
+      - "gemma"
+      - "--host"
+      - "0.0.0.0"
+      - "--port"
+      - "8080"
+      - "--device"
+      - "CUDA0"
+      - "-ngl"
+      - "all"
+      - "--jinja"
+      - "-c"
+      - "16384"
+      - "--parallel"
+      - "1"
+      - "--reasoning-budget"
+      - "0"
+      - "--seed"
+      - "12345"
+      - "--top-k"
+      - "1"
+      - "--top-p"
+      - "1"
+      - "--min-p"
+      - "0"
+      - "--repeat-penalty"
+      - "1"
+      - "--no-cache-prompt"
+    volumes:
+      - ${MODELS_DIR:-C:/Github/llamacpp}:/models:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      # Reading the ~6.5 GB GGUF through the Windows bind mount is slow on first start.
+      start_period: 300s
+
+  # One-shot live acceptance: real OAuth, MCP tools and native Gemma tool calls.
+  agent:
+    profiles: ["ai"]
+    build:
+      context: .
+      target: agent-runtime
+    environment:
+      MCP_URL: http://server:8080/mcp
+      TOKEN_URL: http://server:8080/oauth/token
+      LLM_BASE_URL: http://llm:8080/v1
+      LLM_MODEL: gemma
+      OAUTH_CLIENT_ID: mcp-demo
+      OAUTH_CLIENT_SECRET: dev-client-secret
+    depends_on:
+      server:
+        condition: service_healthy
+      llm:
+        condition: service_healthy
+    restart: "no"
